@@ -1,0 +1,115 @@
+name: Build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  linux-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libjack-jackd2-dev ladspa-sdk libcurl4-openssl-dev \
+            libfreetype-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
+            libxinerama-dev libxrandr-dev libxrender-dev libglu1-mesa-dev mesa-common-dev xvfb openbox ninja-build
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSMVR_TESTS=ON
+      - name: Build
+        run: cmake --build build --target smvr_tests SMVR_VST3 smvr_render
+      - name: Run tests
+        working-directory: build
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" ./smvr_tests
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-screenshots
+          path: build/test-out/*.png
+      - name: Upload Linux VST3
+        uses: actions/upload-artifact@v4
+        with:
+          name: SMVR-Linux-VST3
+          path: build/SMVR_artefacts/Release/VST3/SMVR.vst3
+
+  linux-pluginval:
+    needs: linux-test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [1, 42, 9001]
+    steps:
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb openbox libfreetype6 libfontconfig1 libasound2t64 || sudo apt-get install -y xvfb openbox libfreetype6 libfontconfig1 libasound2
+      - uses: actions/download-artifact@v4
+        with:
+          name: SMVR-Linux-VST3
+          path: SMVR.vst3
+      - name: Get pluginval
+        run: |
+          curl -sSL -o pv.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip
+          unzip -o pv.zip
+          chmod +x pluginval
+      - name: "pluginval (seed ${{ matrix.seed }})"
+        run: |
+          xvfb-run -a -s "-screen 0 1920x1080x24" bash -c "openbox & sleep 1; ./pluginval --strictness-level 10 --random-seed ${{ matrix.seed }} --timeout-ms 900000 --validate SMVR.vst3"
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release --target SMVR_VST3
+      - name: Upload Windows VST3
+        uses: actions/upload-artifact@v4
+        with:
+          name: SMVR-Windows-VST3
+          path: |
+            build/SMVR_artefacts/Release/VST3/SMVR.vst3
+      - name: Upload symbols
+        uses: actions/upload-artifact@v4
+        with:
+          name: SMVR-Windows-pdb
+          path: build/**/*.pdb
+      - name: Get pluginval
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip -OutFile pv.zip
+          Expand-Archive pv.zip -DestinationPath pv -Force
+      - name: pluginval (seeds 1, 42, 9001)
+        shell: pwsh
+        run: |
+          foreach ($seed in 1, 42, 9001) {
+            Write-Host "pluginval seed $seed"
+            $p = Start-Process -FilePath pv\pluginval.exe -NoNewWindow -Wait -PassThru -ArgumentList @(
+              '--strictness-level', '10', '--random-seed', "$seed", '--timeout-ms', '900000',
+              '--validate', 'build\SMVR_artefacts\Release\VST3\SMVR.vst3')
+            if ($p.ExitCode -ne 0) { Write-Error "pluginval failed with seed $seed (exit $($p.ExitCode))"; exit 1 }
+          }
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+      - name: Build
+        run: cmake --build build --config Release --target SMVR_VST3 SMVR_AU -j 4
+      - name: Sign (ad hoc)
+        run: |
+          codesign --force --deep -s - build/SMVR_artefacts/Release/VST3/SMVR.vst3
+          codesign --force --deep -s - build/SMVR_artefacts/Release/AU/SMVR.component
+      - name: Upload Mac plugins
+        uses: actions/upload-artifact@v4
+        with:
+          name: SMVR-Mac-VST3-AU
+          path: |
+            build/SMVR_artefacts/Release/VST3/SMVR.vst3
+            build/SMVR_artefacts/Release/AU/SMVR.component

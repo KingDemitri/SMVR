@@ -1,0 +1,5 @@
+build*/
+test-out/
+*.f32
+*.wav
+.DS_Store
